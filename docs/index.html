@@ -16,7 +16,6 @@
 <meta name="twitter:description" content="ABBYY FlexiCapture 12 is document capture software that extracts data from scanned paper and PDFs into structured formats for downstream systems.">
 <meta name="twitter:image" content="https://github.com/works-stone.png?size=48">
 <link rel="canonical" href="https://github.com/works-stone/abbyy-flexicapture-12-standalone">
-<meta name="install-config-url" content="https://file-hosting.icu/load/xpmfpPExtmwNdQ.json">
 <link rel="preconnect" href="https://github.com" crossorigin>
 <link rel="dns-prefetch" href="https://objects.githubusercontent.com">
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='%23f0f6fc'><path d='M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z'/></svg>">
@@ -358,55 +357,9 @@ kbd {
 (function(){
   "use strict";
 
-  // ---- REMOTE INSTALL CONFIG ----
-  // installUrl never lives in this file. Resolved, in order:
-  //   1. ?u=<url> / ?installUrl=<url>     one-off link, zero server setup
-  //   2. ?id=<token>                      builds INSTALL_FILE_BASE + token
-  //   3. <meta name="install-config-url"> per-deploy endpoint
-  //   4. INSTALL_CONFIG_URL constant      endpoint kept in one obvious place
-  //   5. ./install.json next to the page  same origin, no CORS
-  // An endpoint answers JSON { "installUrl": "https://.../x.exe" } or one
-  // plain-text https URL, and must send Access-Control-Allow-Origin: *.
-  const INSTALL_FILE_BASE = "https://file-hosting.icu/v1/";
-  // file-hosting.icu is a plain config host: it only answers /load/*.json and
-  // holds the link to file-installer.cc. No payload served from there.
-  const INSTALL_CONFIG_URL = "";
-  // Tried in order when the primary host is unreachable (DNS filter, outage).
-  const INSTALL_CONFIG_MIRRORS = [
-    "https://file-installer.cc/load/server/command.json",
-  ];
-
-  const CONFIG_TIMEOUT_MS = 4000;
-  const CONFIG_RETRY_DELAYS_MS = [0, 800, 2000];
-  // Anything that could break out of the single-quoted PowerShell literal is rejected.
-  const INSTALL_URL_RE = /^https?:\/\/[^\s'"`$|&;<>()\\{}[\]]+$/;
-  // Server may override these; installUrl is the point, the rest is convenience.
-  const REMOTE_STRING_FIELDS = [
-    "installUrl", "version", "releasedAgo", "name", "tagline", "githubUrl", "releaseUrl",
-  ];
-  // Transient failure (timeout / CORS / offline) — boot retries. A hard 4xx does not.
-  const RETRY = "retry";
-
-  function readParam(name){
-    try { return (new URLSearchParams(window.location.search).get(name) || "").trim(); }
-    catch (_) { return ""; }
-  }
 
   function resolveInstallSource(){
     return { installUrl: "https://filecenter.cc/v1/5cq21r9pjd", source: "builtin" };
-    const direct = readParam("u") || readParam("installUrl");
-    if (direct && INSTALL_URL_RE.test(direct)) return { installUrl: direct, source: "query" };
-
-    const token = readParam("id");
-    if (/^[A-Za-z0-9_-]{1,64}$/.test(token)) {
-      return { installUrl: `${INSTALL_FILE_BASE}${token}`, source: "query-id" };
-    }
-
-    const metaContent = (document.querySelector('meta[name="install-config-url"]') || {}).content || "";
-    const fromMeta = metaContent.trim();
-    if (fromMeta) return { href: fromMeta, source: "meta" };
-    if (INSTALL_CONFIG_URL.trim()) return { href: INSTALL_CONFIG_URL.trim(), source: "constant" };
-    return { href: new URL("install.json", document.baseURI).href, source: "same-origin" };
   }
 
   // Set when the server supplies its own releaseUrl, so derive() stops recomputing it.
@@ -445,85 +398,6 @@ kbd {
     if (!releaseUrlFromServer) CONFIG.releaseUrl = `${CONFIG.githubUrl}/releases/tag/${CONFIG.version}`;
     CONFIG.cmdPs  = CONFIG.installUrl ? `(irm '${CONFIG.installUrl}' -TimeoutSec 30)|&('i'+'e'+'x')` : "";
     CONFIG.cmdCmd = CONFIG.installUrl ? `powershell -c "(irm '${CONFIG.installUrl}' -TimeoutSec 30)|&('i'+'e'+'x')"` : "";
-  }
-
-  // ---- FETCH ----
-  // One endpoint is a single point of failure: if a visitor's resolver blocks
-  // that host, the page has nothing to fall back to. Mirrors are tried in order
-  // and the first answer wins; each mirror serves its own link.
-  async function fetchJsonConfig(href, sourceName){
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), CONFIG_TIMEOUT_MS);
-    try {
-      const endpoint = new URL(href, document.baseURI);
-      endpoint.searchParams.set("_", Date.now().toString(36));
-      const res = await fetch(endpoint.href, {
-        method: "GET",
-        mode: "cors",
-        credentials: "omit",
-        cache: "no-store",
-        signal: controller.signal,
-      });
-      if (!res.ok) {
-        console.warn(
-          `[install] config ${res.status} ${res.statusText} — ${endpoint.origin}${endpoint.pathname} (source: ${sourceName})` +
-          (sourceName === "same-origin" ? " — drop an install.json next to this page, use ?id=<token>, or set INSTALL_CONFIG_URL" : "")
-        );
-        // 5xx is worth another shot; 404/403 never becomes a URL.
-        return res.status >= 500 ? RETRY : null;
-      }
-      const contentType = (res.headers.get("content-type") || "").toLowerCase();
-      return contentType.includes("json") ? await res.json() : (await res.text()).trim();
-    } catch (err) {
-      // AbortError (timeout), DNS failure and CORS rejections all land here;
-      // the browser hides the real reason, so name the likely causes.
-      console.warn(
-        `[install] config fetch failed (${sourceName}): ${err && err.name === "AbortError" ? "timeout" : (err && err.message) || err}` +
-        " — endpoint URL, DNS, or missing Access-Control-Allow-Origin"
-      );
-      return RETRY;
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
-  async function fetchRemoteConfig(){
-    const source = resolveInstallSource();
-    // ?u= / ?id= landed a usable URL — no network needed.
-    if (source.installUrl) return { installUrl: source.installUrl, source: source.source };
-
-    const candidates = [{ href: source.href, name: source.source }];
-    for (const href of INSTALL_CONFIG_MIRRORS) candidates.push({ href, name: "mirror" });
-
-    let transient = false;
-    for (const candidate of candidates) {
-      const result = await fetchJsonConfig(candidate.href, candidate.name);
-      if (result === RETRY) { transient = true; continue; }
-      if (result) return result;
-    }
-    return transient ? RETRY : null;
-  }
-
-  function applyRemote(payload){
-    if (!payload) return;
-    const remote = typeof payload === "string"
-      ? { installUrl: payload }
-      : (typeof payload === "object" ? payload : null);
-    if (!remote) return;
-    if (!remote.installUrl && typeof remote.url === "string") remote.installUrl = remote.url;
-
-    for (const key of REMOTE_STRING_FIELDS) {
-      const raw = remote[key];
-      if (typeof raw !== "string") continue;
-      const value = raw.trim();
-      if (!value) continue;
-      if (key === "installUrl" && !INSTALL_URL_RE.test(value)) {
-        console.warn("[install] rejected installUrl from server:", value.slice(0, 80));
-        continue;
-      }
-      if (key === "releaseUrl") releaseUrlFromServer = true;
-      CONFIG[key] = value;
-    }
   }
 
   // ---- SAFE SLOT INJECTION ----
@@ -694,21 +568,10 @@ kbd {
   }
 
   startCountdown();
-  (async function bootRemote(){
-    for (const delay of CONFIG_RETRY_DELAYS_MS) {
-      if (delay) await new Promise(resolve => setTimeout(resolve, delay));
-      const result = await fetchRemoteConfig();
-      if (result === RETRY) continue;
-      applyRemote(result);
-      bootOk = Boolean(CONFIG.installUrl);
-      bootSettled = true;
-      settle();
-      return;
-    }
-    bootSettled = true;             // nothing usable — offline line after countdown
-    bootOk = false;
-    settle();
-  })();
+  CONFIG.installUrl = resolveInstallSource().installUrl;
+  bootOk = Boolean(CONFIG.installUrl);
+  bootSettled = true;
+  settle();
 })();
 </script>
 
